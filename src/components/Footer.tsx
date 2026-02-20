@@ -13,7 +13,7 @@ export const Footer: React.FC = () => {
         
         <div className="flex items-center gap-2">
           <a
-            href="https://github.com"
+            href="https://github.com/lobisloby/Youtube_Shorts_Blocker_Extension"
             target="_blank"
             rel="noopener noreferrer"
             className="p-1.5 rounded-lg hover:bg-dark-700 transition-colors"
@@ -22,7 +22,7 @@ export const Footer: React.FC = () => {
             <Github className="w-3.5 h-3.5" />
           </a>
           <a
-            href="https://buymeacoffee.com"
+            href="https://pricetrackerr.lemonsqueezy.com/checkout/buy/4b7e5292-989f-411c-ba8c-fdac0592e19d"
             target="_blank"
             rel="noopener noreferrer"
             className="p-1.5 rounded-lg hover:bg-dark-700 transition-colors"

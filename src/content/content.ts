@@ -1,6 +1,7 @@
 /**
  * YouTube Shorts Blocker - Content Script v5
  * One toggle: ON = all shorts gone, OFF = all shorts visible
+ * Fixed: Statistics reporting
  */
 
 (() => {
@@ -10,7 +11,11 @@
   let enabled = true;
   let observerPaused = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let blockedCount = 0;
+  
+  // Stats tracking
+  let blockedThisSession = 0;
+  let lastReportedCount = 0;
+  let reportTimer: ReturnType<typeof setTimeout> | null = null;
 
   // ============================================
   // CHROME CHECK
@@ -50,6 +55,40 @@
   }
 
   // ============================================
+  // REPORT STATS TO BACKGROUND
+  // ============================================
+
+  function reportStats(): void {
+    if (!isChromeOk()) return;
+    
+    const newBlocks = blockedThisSession - lastReportedCount;
+    if (newBlocks <= 0) return;
+
+    try {
+      chrome.runtime.sendMessage({
+        type: 'INCREMENT_BLOCKED',
+        payload: { count: newBlocks }
+      }).then(() => {
+        lastReportedCount = blockedThisSession;
+        console.log(TAG, `📊 Reported ${newBlocks} blocks to stats`);
+      }).catch(() => {
+        // Extension might be reloading
+      });
+    } catch {
+      // Ignore
+    }
+  }
+
+  function scheduleStatsReport(): void {
+    // Report stats every 5 seconds max
+    if (reportTimer) return;
+    reportTimer = setTimeout(() => {
+      reportTimer = null;
+      reportStats();
+    }, 5000);
+  }
+
+  // ============================================
   // HIDE / SHOW
   // ============================================
 
@@ -57,7 +96,8 @@
     if (!el || el.getAttribute('data-ytb') === '1') return false;
     el.setAttribute('data-ytb', '1');
     (el as HTMLElement).style.setProperty('display', 'none', 'important');
-    blockedCount++;
+    blockedThisSession++;
+    scheduleStatsReport();
     return true;
   }
 
@@ -251,7 +291,7 @@
 
     const count = blockAllShorts();
     if (count > 0) {
-      console.log(TAG, `Blocked ${count} shorts elements`);
+      console.log(TAG, `🚫 Blocked ${count} shorts (session: ${blockedThisSession})`);
     }
   }
 
@@ -269,7 +309,7 @@
 
     if (enabled) {
       const count = blockAllShorts();
-      console.log(TAG, `Blocked ${count} after refresh`);
+      console.log(TAG, `🚫 Blocked ${count} after refresh`);
     }
 
     await new Promise((r) => setTimeout(r, 100));
@@ -315,6 +355,20 @@
     }, 1000);
   }
 
+  // Report stats before page unload
+  function listenUnload(): void {
+    window.addEventListener('beforeunload', () => {
+      reportStats();
+    });
+    
+    // Also report when visibility changes (tab switch)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        reportStats();
+      }
+    });
+  }
+
   // ============================================
   // INIT
   // ============================================
@@ -335,6 +389,7 @@
     listenSettings();
     startObserver();
     listenNavigation();
+    listenUnload();
 
     await run();
     setTimeout(() => run(), 500);
