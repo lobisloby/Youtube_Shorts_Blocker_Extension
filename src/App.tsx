@@ -1,18 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Header } from './components/Header';
 import { StatusBanner } from './components/StatusBanner';
 import { StatsCard } from './components/StatsCard';
 import { SettingsPanel } from './components/SettingsPanel';
 import { Footer } from './components/Footer';
+import { Toast } from './components/Toast';
 import { useSettings } from './hooks/useSettings';
 import { ExtensionSettings } from './utils/types';
 import { Loader2 } from 'lucide-react';
 
+const SETTING_LABELS: Record<string, string> = {
+  blockHomepageShorts: 'Homepage Shorts',
+  blockSidebarShorts: 'Sidebar Tab',
+  blockSearchShorts: 'Search & Recommendations',
+  redirectShorts: 'Auto Redirect',
+  enabled: 'Protection',
+};
+
 const App: React.FC = () => {
   const { settings, loading, updateSettings, resetStats, toggleEnabled } = useSettings();
   const [isOnYouTube, setIsOnYouTube] = useState(false);
+  const [toast, setToast] = useState({ visible: false, message: '' });
 
-  // Check if current tab is YouTube
   useEffect(() => {
     checkCurrentTab();
   }, []);
@@ -23,23 +32,31 @@ const App: React.FC = () => {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         setIsOnYouTube(tab?.url?.includes('youtube.com') || false);
       } else {
-        // Development mode
         setIsOnYouTube(true);
       }
-    } catch (error) {
-      console.error('Error checking tab:', error);
+    } catch {
       setIsOnYouTube(false);
     }
   };
 
+  const showToast = useCallback((message: string) => {
+    setToast({ visible: true, message });
+  }, []);
+
+  const handleToggleEnabled = async () => {
+    await toggleEnabled();
+    showToast(settings.enabled ? 'Protection paused' : 'Protection activated');
+  };
+
   const handleUpdateSetting = async (key: keyof ExtensionSettings, value: boolean) => {
     await updateSettings({ [key]: value });
+    const label = SETTING_LABELS[key] || key;
+    showToast(`${label}: ${value ? 'ON' : 'OFF'}`);
   };
 
   const handleResetStats = async () => {
-    if (window.confirm('Reset all statistics? This cannot be undone.')) {
-      await resetStats();
-    }
+    await resetStats();
+    showToast('Statistics reset');
   };
 
   if (loading) {
@@ -54,33 +71,35 @@ const App: React.FC = () => {
   }
 
   return (
-    <div className="flex flex-col min-h-[480px] bg-dark-900">
-      {/* Header with main toggle */}
+    <div className="relative flex flex-col min-h-[480px] bg-dark-900">
       <Header 
         enabled={settings.enabled} 
-        onToggle={toggleEnabled} 
+        onToggle={handleToggleEnabled} 
       />
 
-      {/* Status banner */}
       <StatusBanner 
         enabled={settings.enabled} 
         isOnYouTube={isOnYouTube} 
       />
 
-      {/* Statistics */}
       <StatsCard 
         stats={settings.stats} 
         onReset={handleResetStats} 
       />
 
-      {/* Settings */}
       <SettingsPanel 
         settings={settings} 
         onUpdateSetting={handleUpdateSetting} 
       />
 
-      {/* Footer */}
       <Footer />
+
+      {/* Toast notification */}
+      <Toast
+        message={toast.message}
+        visible={toast.visible}
+        onClose={() => setToast({ ...toast, visible: false })}
+      />
     </div>
   );
 };

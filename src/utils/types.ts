@@ -1,4 +1,3 @@
-// Extension Settings Types
 export interface ExtensionSettings {
   enabled: boolean;
   blockHomepageShorts: boolean;
@@ -31,22 +30,4 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   },
 };
 
-// Message types for communication between scripts
-export type MessageType = 
-  | 'GET_SETTINGS'
-  | 'UPDATE_SETTINGS'
-  | 'INCREMENT_BLOCKED'
-  | 'INCREMENT_REDIRECTS'
-  | 'GET_STATS'
-  | 'RESET_STATS';
-
-export interface ExtensionMessage {
-  type: MessageType;
-  payload?: Partial<ExtensionSettings> | null;
-}
-
-export interface MessageResponse {
-  success: boolean;
-  data?: ExtensionSettings | BlockingStats | null;
-  error?: string;
-}
+export const STORAGE_KEY = 'ytShortsBlockerSettings';

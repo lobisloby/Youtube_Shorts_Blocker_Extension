@@ -1,44 +1,30 @@
 import { useState, useEffect, useCallback } from 'react';
-import { ExtensionSettings, DEFAULT_SETTINGS, ExtensionMessage } from '../utils/types';
+import { ExtensionSettings, DEFAULT_SETTINGS, STORAGE_KEY } from '../utils/types';
 
-const STORAGE_KEY = 'ytShortsBlockerSettings';
-
-/**
- * Custom hook for managing extension settings
- */
 export function useSettings() {
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Load settings on mount
-  useEffect(() => {
-    loadSettings();
-  }, []);
-
-  // Listen for storage changes
-  useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.storage) {
-      const handleChange = (changes: { [key: string]: chrome.StorageChange }) => {
-        if (changes[STORAGE_KEY]) {
-          setSettings(changes[STORAGE_KEY].newValue);
-        }
-      };
-
-      chrome.storage.onChanged.addListener(handleChange);
-      return () => chrome.storage.onChanged.removeListener(handleChange);
-    }
-  }, []);
-
+  // Load settings from storage
   const loadSettings = useCallback(async () => {
     try {
-      setLoading(true);
-      
-      if (typeof chrome !== 'undefined' && chrome.storage) {
-        chrome.storage.sync.get([STORAGE_KEY], (result) => {
-          const stored = result[STORAGE_KEY] as ExtensionSettings | undefined;
-          setSettings(stored ? { ...DEFAULT_SETTINGS, ...stored } : DEFAULT_SETTINGS);
-          setLoading(false);
+      if (typeof chrome !== 'undefined' && chrome.storage?.sync) {
+        return new Promise<void>((resolve) => {
+          chrome.storage.sync.get([STORAGE_KEY], (result) => {
+            if (chrome.runtime.lastError) {
+              console.error('Storage error:', chrome.runtime.lastError);
+              setError('Failed to load settings');
+              setLoading(false);
+              resolve();
+              return;
+            }
+            
+            const stored = result[STORAGE_KEY];
+            setSettings(stored ? { ...DEFAULT_SETTINGS, ...stored } : DEFAULT_SETTINGS);
+            setLoading(false);
+            resolve();
+          });
         });
       } else {
         // Development fallback
@@ -49,50 +35,74 @@ export function useSettings() {
         setLoading(false);
       }
     } catch (err) {
+      console.error('Load settings error:', err);
       setError('Failed to load settings');
       setLoading(false);
     }
   }, []);
 
-  const updateSettings = useCallback(async (newSettings: Partial<ExtensionSettings>) => {
-    try {
-      const updated = { ...settings, ...newSettings };
-      
-      if (typeof chrome !== 'undefined' && chrome.storage) {
-        await chrome.storage.sync.set({ [STORAGE_KEY]: updated });
-      } else {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      }
-      
-      setSettings(updated);
-      return updated;
-    } catch (err) {
-      setError('Failed to save settings');
-      throw err;
+  // Initial load
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  // Listen for external changes
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+      const handler = (changes: { [key: string]: chrome.StorageChange }, areaName: string) => {
+        if (areaName === 'sync' && changes[STORAGE_KEY]?.newValue) {
+          setSettings({ ...DEFAULT_SETTINGS, ...changes[STORAGE_KEY].newValue });
+        }
+      };
+
+      chrome.storage.onChanged.addListener(handler);
+      return () => chrome.storage.onChanged.removeListener(handler);
+    }
+  }, []);
+
+  // Update a single setting
+  const updateSettings = useCallback(async (updates: Partial<ExtensionSettings>): Promise<void> => {
+    const newSettings = { ...settings, ...updates };
+    
+    if (typeof chrome !== 'undefined' && chrome.storage?.sync) {
+      return new Promise((resolve, reject) => {
+        chrome.storage.sync.set({ [STORAGE_KEY]: newSettings }, () => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          setSettings(newSettings);
+          resolve();
+        });
+      });
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(newSettings));
+      setSettings(newSettings);
     }
   }, [settings]);
 
+  // Toggle enabled state
+  const toggleEnabled = useCallback(async () => {
+    await updateSettings({ enabled: !settings.enabled });
+  }, [settings.enabled, updateSettings]);
+
+  // Reset statistics
   const resetStats = useCallback(async () => {
-    const resetStatsData = {
+    const newStats = {
       totalBlocked: 0,
       totalRedirects: 0,
       lastUpdated: new Date().toISOString(),
     };
-    
-    await updateSettings({ stats: resetStatsData });
+    await updateSettings({ stats: newStats });
   }, [updateSettings]);
-
-  const toggleEnabled = useCallback(async () => {
-    await updateSettings({ enabled: !settings.enabled });
-  }, [settings.enabled, updateSettings]);
 
   return {
     settings,
     loading,
     error,
     updateSettings,
-    resetStats,
     toggleEnabled,
+    resetStats,
     reload: loadSettings,
   };
 }

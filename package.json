@@ -5,10 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && npm run build:scripts && npm run copy-files",
-    "build:scripts": "npx esbuild src/background/background.ts --bundle --outfile=dist/background.js --format=esm --target=es2020 && npx esbuild src/content/content.ts --bundle --outfile=dist/content.js --format=iife --target=es2020",
-    "copy-files": "node scripts/copy-files.js",
-    "watch": "npm run build && npx chokidar 'src/**/*' -c 'npm run build'",
+    "build": "tsc -b && vite build && npm run build:extension",
+    "build:extension": "node scripts/build-extension.js",
     "preview": "vite preview"
   },
   "dependencies": {

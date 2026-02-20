@@ -1,203 +1,133 @@
 /**
- * YouTube Shorts Blocker - Background Service Worker
- * Handles URL redirects and message passing
+ * YouTube Shorts Blocker - Background Script
  */
 
-import { 
-  ExtensionSettings, 
-  DEFAULT_SETTINGS, 
-  ExtensionMessage, 
-  MessageResponse 
-} from '../utils/types';
-
-// Storage key
 const STORAGE_KEY = 'ytShortsBlockerSettings';
 
-/**
- * Get settings from storage
- */
-async function getSettings(): Promise<ExtensionSettings> {
+const DEFAULT_SETTINGS = {
+  enabled: true,
+  blockHomepageShorts: true,
+  blockSidebarShorts: true,
+  blockSearchShorts: true,
+  blockShortsPage: true,
+  redirectShorts: true,
+  showNotifications: false,
+  stats: {
+    totalBlocked: 0,
+    totalRedirects: 0,
+    lastUpdated: new Date().toISOString(),
+  },
+};
+
+// Batch stats to avoid quota
+let pendingBlocked = 0;
+let pendingRedirects = 0;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function getSettings(): Promise<typeof DEFAULT_SETTINGS> {
   return new Promise((resolve) => {
     chrome.storage.sync.get([STORAGE_KEY], (result) => {
-      const settings = result[STORAGE_KEY] as ExtensionSettings | undefined;
-      resolve(settings ? { ...DEFAULT_SETTINGS, ...settings } : DEFAULT_SETTINGS);
+      if (chrome.runtime.lastError) {
+        resolve({ ...DEFAULT_SETTINGS });
+        return;
+      }
+      resolve(result[STORAGE_KEY] 
+        ? { ...DEFAULT_SETTINGS, ...result[STORAGE_KEY] } 
+        : { ...DEFAULT_SETTINGS });
     });
   });
 }
 
-/**
- * Save settings to storage
- */
-async function saveSettings(settings: ExtensionSettings): Promise<void> {
+async function saveSettings(s: typeof DEFAULT_SETTINGS): Promise<void> {
   return new Promise((resolve) => {
-    chrome.storage.sync.set({ [STORAGE_KEY]: settings }, resolve);
+    chrome.storage.sync.set({ [STORAGE_KEY]: s }, () => {
+      if (chrome.runtime.lastError) {
+        console.error('[YTB]', chrome.runtime.lastError.message);
+      }
+      resolve();
+    });
   });
 }
 
-/**
- * Check if URL is a YouTube Shorts URL
- */
-function isShortsUrl(url: string): boolean {
-  try {
-    const urlObj = new URL(url);
-    return urlObj.hostname.includes('youtube.com') && 
-           urlObj.pathname.startsWith('/shorts/');
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Convert Shorts URL to regular video URL
- */
-function convertShortsUrl(shortsUrl: string): string {
-  const url = new URL(shortsUrl);
-  const videoId = url.pathname.replace('/shorts/', '').split('/')[0];
-  return `https://www.youtube.com/watch?v=${videoId}`;
-}
-
-/**
- * Handle Shorts URL redirect
- */
-async function handleShortsRedirect(
-  tabId: number, 
-  url: string
-): Promise<void> {
-  const settings = await getSettings();
-  
-  if (!settings.enabled || !settings.redirectShorts) {
-    return;
-  }
-  
-  if (isShortsUrl(url)) {
-    const newUrl = convertShortsUrl(url);
+function flushStats(): void {
+  if (saveTimer) return;
+  saveTimer = setTimeout(async () => {
+    saveTimer = null;
+    if (pendingBlocked === 0 && pendingRedirects === 0) return;
     
-    // Update the tab with the new URL
+    const s = await getSettings();
+    s.stats.totalBlocked += pendingBlocked;
+    s.stats.totalRedirects += pendingRedirects;
+    s.stats.lastUpdated = new Date().toISOString();
+    pendingBlocked = 0;
+    pendingRedirects = 0;
+    await saveSettings(s);
+  }, 10000); // Save at most every 10 seconds
+}
+
+// Redirect shorts URLs
+async function checkRedirect(tabId: number, url: string): Promise<void> {
+  try {
+    const u = new URL(url);
+    if (!u.hostname.includes('youtube.com') || !u.pathname.startsWith('/shorts/')) return;
+    
+    const s = await getSettings();
+    if (!s.enabled || !s.redirectShorts) return;
+    
+    const videoId = u.pathname.split('/shorts/')[1]?.split('/')[0]?.split('?')[0];
+    if (!videoId) return;
+    
+    const newUrl = `https://www.youtube.com/watch?v=${videoId}`;
     chrome.tabs.update(tabId, { url: newUrl });
     
-    // Increment redirect counter
-    const newStats = {
-      ...settings.stats,
-      totalRedirects: settings.stats.totalRedirects + 1,
-      lastUpdated: new Date().toISOString(),
-    };
-    
-    await saveSettings({ ...settings, stats: newStats });
-    
-    console.log(`[YT Shorts Blocker] Redirected: ${url} → ${newUrl}`);
+    pendingRedirects++;
+    flushStats();
+  } catch {
+    // Ignore
   }
 }
 
-/**
- * Listen for navigation events to redirect Shorts
- */
+// Navigation listeners
 chrome.webNavigation.onBeforeNavigate.addListener(
-  async (details) => {
-    // Only handle main frame navigation
-    if (details.frameId !== 0) return;
-    
-    await handleShortsRedirect(details.tabId, details.url);
-  },
+  (d) => { if (d.frameId === 0) checkRedirect(d.tabId, d.url); },
   { url: [{ hostContains: 'youtube.com' }] }
 );
 
-/**
- * Also listen for history state updates (YouTube uses SPA navigation)
- */
 chrome.webNavigation.onHistoryStateUpdated.addListener(
-  async (details) => {
-    if (details.frameId !== 0) return;
-    
-    await handleShortsRedirect(details.tabId, details.url);
-  },
+  (d) => { if (d.frameId === 0) checkRedirect(d.tabId, d.url); },
   { url: [{ hostContains: 'youtube.com' }] }
 );
 
-/**
- * Handle messages from popup and content scripts
- */
-chrome.runtime.onMessage.addListener(
-  (
-    message: ExtensionMessage, 
-    _sender, 
-    sendResponse: (response: MessageResponse) => void
-  ) => {
-    handleMessage(message)
-      .then(sendResponse)
-      .catch((error) => {
-        sendResponse({ success: false, error: error.message });
-      });
-    
-    // Return true to indicate async response
-    return true;
-  }
-);
-
-/**
- * Process incoming messages
- */
-async function handleMessage(message: ExtensionMessage): Promise<MessageResponse> {
-  const settings = await getSettings();
-  
-  switch (message.type) {
-    case 'GET_SETTINGS':
-      return { success: true, data: settings };
-    
-    case 'UPDATE_SETTINGS':
-      if (message.payload) {
-        const updated = { ...settings, ...message.payload };
-        await saveSettings(updated);
-        return { success: true, data: updated };
+// Message handler
+chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+  (async () => {
+    try {
+      if (msg.type === 'INCREMENT_BLOCKED') {
+        pendingBlocked += (msg.payload?.count || 1);
+        flushStats();
+        respond({ success: true });
+      } else if (msg.type === 'RESET_STATS') {
+        pendingBlocked = 0;
+        pendingRedirects = 0;
+        const s = await getSettings();
+        s.stats = { totalBlocked: 0, totalRedirects: 0, lastUpdated: new Date().toISOString() };
+        await saveSettings(s);
+        respond({ success: true, data: s.stats });
+      } else {
+        respond({ success: false });
       }
-      return { success: false, error: 'No payload provided' };
-    
-    case 'INCREMENT_BLOCKED':
-      const blockedStats = {
-        ...settings.stats,
-        totalBlocked: settings.stats.totalBlocked + 1,
-        lastUpdated: new Date().toISOString(),
-      };
-      await saveSettings({ ...settings, stats: blockedStats });
-      return { success: true, data: blockedStats };
-    
-    case 'INCREMENT_REDIRECTS':
-      const redirectStats = {
-        ...settings.stats,
-        totalRedirects: settings.stats.totalRedirects + 1,
-        lastUpdated: new Date().toISOString(),
-      };
-      await saveSettings({ ...settings, stats: redirectStats });
-      return { success: true, data: redirectStats };
-    
-    case 'GET_STATS':
-      return { success: true, data: settings.stats };
-    
-    case 'RESET_STATS':
-      const resetStatsData = {
-        totalBlocked: 0,
-        totalRedirects: 0,
-        lastUpdated: new Date().toISOString(),
-      };
-      await saveSettings({ ...settings, stats: resetStatsData });
-      return { success: true, data: resetStatsData };
-    
-    default:
-      return { success: false, error: 'Unknown message type' };
-  }
-}
+    } catch (e) {
+      respond({ success: false });
+    }
+  })();
+  return true;
+});
 
-/**
- * Initialize extension on install
- */
+// Install handler
 chrome.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'install') {
-    // Set default settings on first install
     await saveSettings(DEFAULT_SETTINGS);
-    console.log('[YT Shorts Blocker] Extension installed with default settings');
   }
 });
 
-// Log that background script is running
-console.log('[YT Shorts Blocker] Background service worker loaded');
-
-export {};
+console.log('[YTB] Background loaded');

@@ -1,325 +1,453 @@
 /**
- * YouTube Shorts Blocker - Content Script
- * Removes Shorts elements from YouTube pages
+ * YouTube Shorts Blocker - Content Script v2
+ * Fixed: proper toggle support, no selector overlap, observer pause
  */
 
-import { ExtensionSettings, DEFAULT_SETTINGS } from '../utils/types';
+(() => {
+  const STORAGE_KEY = 'ytShortsBlockerSettings';
+  const TAG = '[YTB]';
 
-// Storage key
-const STORAGE_KEY = 'ytShortsBlockerSettings';
+  const DEFAULT_SETTINGS = {
+    enabled: true,
+    blockHomepageShorts: true,
+    blockSidebarShorts: true,
+    blockSearchShorts: true,
+    blockShortsPage: true,
+    redirectShorts: true,
+    showNotifications: false,
+    stats: {
+      totalBlocked: 0,
+      totalRedirects: 0,
+      lastUpdated: new Date().toISOString(),
+    },
+  };
 
-// Track removed elements for stats
-let removedCount = 0;
-let lastReportedCount = 0;
+  let settings = { ...DEFAULT_SETTINGS };
+  let observer: MutationObserver | null = null;
+  let observerPaused = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * Selectors for Shorts elements on YouTube
- */
-const SHORTS_SELECTORS = {
-  // Homepage Shorts shelf
-  homepageShelf: [
-    'ytd-rich-shelf-renderer[is-shorts]',
-    'ytd-reel-shelf-renderer',
-    'ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])',
-    'ytd-rich-section-renderer:has([is-shorts])',
-  ],
-  
-  // Sidebar/Navigation Shorts tab
-  sidebarTab: [
-    'ytd-guide-entry-renderer a[title="Shorts"]',
-    'ytd-mini-guide-entry-renderer a[title="Shorts"]',
-    'ytd-guide-entry-renderer:has(a[title="Shorts"])',
-    'ytd-mini-guide-entry-renderer:has(a[title="Shorts"])',
-    // Multiple language support
-    'ytd-guide-entry-renderer a[href="/shorts"]',
-    'ytd-mini-guide-entry-renderer a[href="/shorts"]',
-  ],
-  
-  // Search results Shorts
-  searchResults: [
-    'ytd-reel-shelf-renderer',
-    'ytd-video-renderer:has(a[href*="/shorts/"])',
-    'ytd-grid-video-renderer:has(a[href*="/shorts/"])',
-  ],
-  
-  // Shorts in video recommendations
-  recommendations: [
-    'ytd-compact-video-renderer:has(a[href*="/shorts/"])',
-    'ytd-thumbnail-overlay-time-status-renderer[overlay-style="SHORTS"]',
-    'ytd-grid-video-renderer:has(a[href*="/shorts/"])',
-  ],
-  
-  // Shorts tab on channel pages
-  channelTab: [
-    'yt-tab-shape[tab-title="Shorts"]',
-    'tp-yt-paper-tab:has([title="Shorts"])',
-    'yt-chip-cloud-chip-renderer:has(yt-formatted-string[title="Shorts"])',
-  ],
-  
-  // General Shorts links and overlays
-  general: [
-    '#shorts-container',
-    'ytd-reel-video-renderer',
-    '[is-shorts]',
-  ],
-};
+  // ============================================
+  // SAFE CHROME CHECK
+  // ============================================
 
-/**
- * Get settings from storage
- */
-async function getSettings(): Promise<ExtensionSettings> {
-  return new Promise((resolve) => {
-    if (typeof chrome !== 'undefined' && chrome.storage) {
-      chrome.storage.sync.get([STORAGE_KEY], (result) => {
-        const settings = result[STORAGE_KEY] as ExtensionSettings | undefined;
-        resolve(settings ? { ...DEFAULT_SETTINGS, ...settings } : DEFAULT_SETTINGS);
-      });
-    } else {
-      resolve(DEFAULT_SETTINGS);
+  function isChromeOk(): boolean {
+    try {
+      return !!(chrome && chrome.runtime && chrome.runtime.id);
+    } catch {
+      return false;
     }
-  });
-}
+  }
 
-/**
- * Remove an element from the DOM
- */
-function removeElement(element: Element): boolean {
-  if (element && element.parentNode) {
-    element.remove();
-    removedCount++;
+  // ============================================
+  // LOAD SETTINGS
+  // ============================================
+
+  function loadSettings(): Promise<typeof DEFAULT_SETTINGS> {
+    return new Promise((resolve) => {
+      if (!isChromeOk()) {
+        resolve(settings);
+        return;
+      }
+      try {
+        chrome.storage.sync.get([STORAGE_KEY], (result) => {
+          if (chrome.runtime.lastError) {
+            resolve(settings);
+            return;
+          }
+          const s = result[STORAGE_KEY];
+          resolve(s ? { ...DEFAULT_SETTINGS, ...s } : { ...DEFAULT_SETTINGS });
+        });
+      } catch {
+        resolve(settings);
+      }
+    });
+  }
+
+  // ============================================
+  // HIDE / SHOW
+  // ============================================
+
+  function hide(el: Element, category: string): boolean {
+    if (!el) return false;
+    // Already hidden by this category or any category
+    if (el.getAttribute('data-ytb') === '1') return false;
+
+    el.setAttribute('data-ytb', '1');
+    el.setAttribute('data-ytb-cat', category);
+    (el as HTMLElement).style.setProperty('display', 'none', 'important');
     return true;
   }
-  return false;
-}
 
-/**
- * Hide element (alternative to removal)
- */
-function hideElement(element: HTMLElement): void {
-  element.style.display = 'none';
-  element.style.visibility = 'hidden';
-  element.style.height = '0';
-  element.style.overflow = 'hidden';
-  element.setAttribute('data-shorts-blocked', 'true');
-  removedCount++;
-}
+  function showAll(): void {
+    document.querySelectorAll('[data-ytb="1"]').forEach((el) => {
+      el.removeAttribute('data-ytb');
+      el.removeAttribute('data-ytb-cat');
+      (el as HTMLElement).style.removeProperty('display');
+    });
+  }
 
-/**
- * Remove elements by selectors
- */
-function removeBySelectors(selectors: string[]): number {
-  let count = 0;
-  
-  selectors.forEach((selector) => {
-    try {
-      const elements = document.querySelectorAll(selector);
-      elements.forEach((element) => {
-        if (!element.hasAttribute('data-shorts-blocked')) {
-          if (removeElement(element)) {
-            count++;
-          }
+  function showByCategory(category: string): void {
+    document.querySelectorAll(`[data-ytb-cat="${category}"]`).forEach((el) => {
+      el.removeAttribute('data-ytb');
+      el.removeAttribute('data-ytb-cat');
+      (el as HTMLElement).style.removeProperty('display');
+    });
+  }
+
+  // ============================================
+  // DETECT CURRENT PAGE
+  // ============================================
+
+  function getCurrentPage(): string {
+    const path = window.location.pathname;
+    if (path === '/' || path === '') return 'home';
+    if (path.startsWith('/results')) return 'search';
+    if (path.startsWith('/watch')) return 'watch';
+    if (path.startsWith('/shorts')) return 'shorts';
+    if (path.startsWith('/@') || path.startsWith('/channel') || path.startsWith('/c/')) return 'channel';
+    return 'other';
+  }
+
+  // ============================================
+  // BLOCK: HOMEPAGE SHORTS
+  // ============================================
+
+  function blockHomepage(): number {
+    let count = 0;
+
+    // Shorts shelf with is-shorts attribute
+    document.querySelectorAll('ytd-rich-shelf-renderer[is-shorts]').forEach((el) => {
+      if (hide(el, 'homepage')) count++;
+    });
+
+    // Parent section containing shorts shelf
+    document.querySelectorAll('ytd-rich-section-renderer').forEach((section) => {
+      if (section.getAttribute('data-ytb') === '1') return;
+      const inner = section.querySelector(
+        'ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer'
+      );
+      if (inner) {
+        if (hide(section, 'homepage')) count++;
+      }
+    });
+
+    // Individual video items that link to shorts (ONLY on homepage)
+    const page = getCurrentPage();
+    if (page === 'home') {
+      document.querySelectorAll('ytd-rich-item-renderer').forEach((item) => {
+        if (item.getAttribute('data-ytb') === '1') return;
+        const link = item.querySelector('a[href*="/shorts/"]');
+        if (link) {
+          if (hide(item, 'homepage')) count++;
         }
       });
-    } catch (error) {
-      // Selector might be invalid in some browsers
-      console.debug(`[YT Shorts Blocker] Selector error: ${selector}`);
     }
-  });
-  
-  return count;
-}
 
-/**
- * Remove Shorts based on current settings
- */
-async function removeShorts(): Promise<void> {
-  const settings = await getSettings();
-  
-  if (!settings.enabled) {
-    return;
+    return count;
   }
-  
-  const currentPath = window.location.pathname;
-  let totalRemoved = 0;
-  
-  // Block Shorts page access
-  if (settings.blockShortsPage && currentPath.startsWith('/shorts')) {
-    // This is handled by background script redirect
-    // But we can also show a message or redirect here as backup
-    console.log('[YT Shorts Blocker] On Shorts page - should redirect');
-  }
-  
-  // Remove homepage Shorts shelf
-  if (settings.blockHomepageShorts) {
-    totalRemoved += removeBySelectors(SHORTS_SELECTORS.homepageShelf);
-  }
-  
-  // Remove sidebar Shorts tab
-  if (settings.blockSidebarShorts) {
-    totalRemoved += removeBySelectors(SHORTS_SELECTORS.sidebarTab);
-  }
-  
-  // Remove Shorts from search results
-  if (settings.blockSearchShorts) {
-    totalRemoved += removeBySelectors(SHORTS_SELECTORS.searchResults);
-    totalRemoved += removeBySelectors(SHORTS_SELECTORS.recommendations);
-    totalRemoved += removeBySelectors(SHORTS_SELECTORS.channelTab);
-  }
-  
-  // Remove general Shorts elements
-  totalRemoved += removeBySelectors(SHORTS_SELECTORS.general);
-  
-  // Remove Shorts links by href
-  removeShortsByHref();
-  
-  // Report stats periodically
-  if (removedCount > lastReportedCount + 5) {
-    reportBlockedCount();
-  }
-}
 
-/**
- * Remove elements that link to Shorts
- */
-function removeShortsByHref(): void {
-  // Find all links to Shorts
-  const shortsLinks = document.querySelectorAll('a[href*="/shorts/"]');
-  
-  shortsLinks.forEach((link) => {
-    // Find the parent renderer element
-    const renderer = link.closest(`
-      ytd-video-renderer,
-      ytd-grid-video-renderer,
-      ytd-compact-video-renderer,
-      ytd-rich-item-renderer,
-      ytd-reel-item-renderer
-    `);
-    
-    if (renderer && !renderer.hasAttribute('data-shorts-blocked')) {
-      renderer.setAttribute('data-shorts-blocked', 'true');
-      removeElement(renderer);
-    }
-  });
-}
+  // ============================================
+  // BLOCK: SIDEBAR SHORTS TAB
+  // ============================================
 
-/**
- * Report blocked count to background script
- */
-function reportBlockedCount(): void {
-  const newBlocks = removedCount - lastReportedCount;
-  
-  if (newBlocks > 0 && typeof chrome !== 'undefined' && chrome.runtime) {
-    chrome.runtime.sendMessage({
-      type: 'INCREMENT_BLOCKED',
-      payload: { count: newBlocks },
-    }).catch(() => {
-      // Ignore errors (e.g., when popup is closed)
-    });
-    
-    lastReportedCount = removedCount;
-  }
-}
+  function blockSidebar(): number {
+    let count = 0;
 
-/**
- * Create and setup MutationObserver to watch for new Shorts
- */
-function setupObserver(): MutationObserver {
-  const observer = new MutationObserver((mutations) => {
-    let shouldCheck = false;
-    
-    for (const mutation of mutations) {
-      if (mutation.addedNodes.length > 0) {
-        shouldCheck = true;
-        break;
+    // Full sidebar
+    document.querySelectorAll('ytd-guide-entry-renderer').forEach((entry) => {
+      if (entry.getAttribute('data-ytb') === '1') return;
+      const link = entry.querySelector('a');
+      if (!link) return;
+
+      const href = link.getAttribute('href') || '';
+      const title = link.getAttribute('title') || '';
+      const text = link.textContent || '';
+
+      if (
+        href === '/shorts' ||
+        href.startsWith('/shorts') ||
+        title.toLowerCase() === 'shorts' ||
+        text.trim().toLowerCase() === 'shorts'
+      ) {
+        if (hide(entry, 'sidebar')) count++;
       }
-    }
-    
-    if (shouldCheck) {
-      // Debounce the removal check
-      requestAnimationFrame(() => {
-        removeShorts();
+    });
+
+    // Collapsed sidebar
+    document.querySelectorAll('ytd-mini-guide-entry-renderer').forEach((entry) => {
+      if (entry.getAttribute('data-ytb') === '1') return;
+      const link = entry.querySelector('a');
+      if (!link) return;
+
+      const href = link.getAttribute('href') || '';
+      const title = link.getAttribute('title') || '';
+      const text = link.textContent || '';
+
+      if (
+        href === '/shorts' ||
+        href.startsWith('/shorts') ||
+        title.toLowerCase() === 'shorts' ||
+        text.trim().toLowerCase() === 'shorts'
+      ) {
+        if (hide(entry, 'sidebar')) count++;
+      }
+    });
+
+    return count;
+  }
+
+  // ============================================
+  // BLOCK: SEARCH & RECOMMENDATIONS
+  // ============================================
+
+  function blockSearch(): number {
+    let count = 0;
+    const page = getCurrentPage();
+
+    // Reel shelf (in search results and channel pages)
+    if (page === 'search' || page === 'channel') {
+      document.querySelectorAll('ytd-reel-shelf-renderer').forEach((el) => {
+        if (hide(el, 'search')) count++;
       });
     }
-  });
-  
-  return observer;
-}
 
-/**
- * Start observing the page
- */
-function startObserving(observer: MutationObserver): void {
-  // Observe the entire document for changes
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-  });
-}
-
-/**
- * Initialize the content script
- */
-async function initialize(): Promise<void> {
-  console.log('[YT Shorts Blocker] Content script initializing...');
-  
-  // Run initial cleanup
-  await removeShorts();
-  
-  // Setup observer for dynamic content
-  const observer = setupObserver();
-  
-  // Start observing when DOM is ready
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      startObserving(observer);
-      removeShorts();
+    // Reel items anywhere
+    document.querySelectorAll('ytd-reel-item-renderer').forEach((el) => {
+      if (hide(el, 'search')) count++;
     });
-  } else {
-    startObserving(observer);
+
+    // Video renderers with shorts links (search results)
+    if (page === 'search') {
+      document.querySelectorAll('ytd-video-renderer').forEach((el) => {
+        if (el.getAttribute('data-ytb') === '1') return;
+        const link = el.querySelector('a[href*="/shorts/"]');
+        if (link) {
+          if (hide(el, 'search')) count++;
+        }
+      });
+    }
+
+    // Grid video renderers with shorts links
+    document.querySelectorAll('ytd-grid-video-renderer').forEach((el) => {
+      if (el.getAttribute('data-ytb') === '1') return;
+      const link = el.querySelector('a[href*="/shorts/"]');
+      if (link) {
+        if (hide(el, 'search')) count++;
+      }
+    });
+
+    // Sidebar recommendations (watch page)
+    if (page === 'watch') {
+      document.querySelectorAll('ytd-compact-video-renderer').forEach((el) => {
+        if (el.getAttribute('data-ytb') === '1') return;
+        const link = el.querySelector('a[href*="/shorts/"]');
+        if (link) {
+          if (hide(el, 'search')) count++;
+        }
+      });
+    }
+
+    // Shorts tab on channel pages
+    document.querySelectorAll('yt-tab-shape').forEach((tab) => {
+      if (tab.getAttribute('data-ytb') === '1') return;
+      const title = tab.getAttribute('tab-title') || '';
+      if (title.toLowerCase() === 'shorts') {
+        if (hide(tab, 'search')) count++;
+      }
+    });
+
+    // Shorts chip in filter bar
+    document.querySelectorAll('yt-chip-cloud-chip-renderer').forEach((chip) => {
+      if (chip.getAttribute('data-ytb') === '1') return;
+      const formatted = chip.querySelector('yt-formatted-string');
+      const text = formatted?.textContent?.trim() || chip.textContent?.trim() || '';
+      if (text.toLowerCase() === 'shorts') {
+        if (hide(chip, 'search')) count++;
+      }
+    });
+
+    return count;
   }
-  
-  // Also run on page visibility change
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      removeShorts();
-    }
-  });
-  
-  // Run periodically as backup
-  setInterval(() => {
-    removeShorts();
-  }, 2000);
-  
-  // Listen for URL changes (YouTube SPA navigation)
-  let lastUrl = location.href;
-  const urlObserver = new MutationObserver(() => {
-    if (location.href !== lastUrl) {
-      lastUrl = location.href;
-      setTimeout(() => removeShorts(), 500);
-    }
-  });
-  
-  urlObserver.observe(document.body, {
-    childList: true,
-    subtree: true,
-  });
-  
-  console.log('[YT Shorts Blocker] Content script ready');
-}
 
-/**
- * Listen for settings changes
- */
-if (typeof chrome !== 'undefined' && chrome.storage) {
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === 'sync' && changes[STORAGE_KEY]) {
-      console.log('[YT Shorts Blocker] Settings changed, re-running...');
-      removeShorts();
+  // ============================================
+  // MAIN BLOCKER
+  // ============================================
+
+  async function runBlocker(): Promise<void> {
+    if (observerPaused) return;
+
+    settings = await loadSettings();
+
+    if (!settings.enabled) {
+      showAll();
+      return;
     }
-  });
-}
 
-// Initialize when script loads
-initialize();
+    let total = 0;
+    const page = getCurrentPage();
 
-export {};
+    console.log(TAG, `Page: ${page} | Settings: homepage=${settings.blockHomepageShorts}, sidebar=${settings.blockSidebarShorts}, search=${settings.blockSearchShorts}`);
+
+    // HOMEPAGE SHORTS
+    if (settings.blockHomepageShorts) {
+      total += blockHomepage();
+    }
+
+    // SIDEBAR
+    if (settings.blockSidebarShorts) {
+      total += blockSidebar();
+    }
+
+    // SEARCH & RECOMMENDATIONS
+    if (settings.blockSearchShorts) {
+      total += blockSearch();
+    }
+
+    if (total > 0) {
+      console.log(TAG, `Blocked ${total} elements`);
+    }
+  }
+
+  // ============================================
+  // FULL REFRESH (when settings change)
+  // ============================================
+
+  async function fullRefresh(): Promise<void> {
+    console.log(TAG, '⚡ Full refresh triggered');
+
+    // 1. Pause observer to prevent loop
+    observerPaused = true;
+
+    // 2. Show all hidden elements
+    showAll();
+
+    // 3. Wait for DOM to settle
+    await new Promise((r) => setTimeout(r, 200));
+
+    // 4. Reload settings
+    settings = await loadSettings();
+
+    console.log(TAG, 'New settings:', JSON.stringify({
+      enabled: settings.enabled,
+      homepage: settings.blockHomepageShorts,
+      sidebar: settings.blockSidebarShorts,
+      search: settings.blockSearchShorts,
+      redirect: settings.redirectShorts,
+    }));
+
+    // 5. Apply new blocking
+    if (settings.enabled) {
+      let total = 0;
+
+      if (settings.blockHomepageShorts) {
+        total += blockHomepage();
+      }
+      if (settings.blockSidebarShorts) {
+        total += blockSidebar();
+      }
+      if (settings.blockSearchShorts) {
+        total += blockSearch();
+      }
+
+      console.log(TAG, `After refresh: blocked ${total} elements`);
+    } else {
+      console.log(TAG, 'Extension disabled - all shorts visible');
+    }
+
+    // 6. Resume observer
+    await new Promise((r) => setTimeout(r, 100));
+    observerPaused = false;
+  }
+
+  // ============================================
+  // MUTATION OBSERVER
+  // ============================================
+
+  function startObserver(): void {
+    observer = new MutationObserver(() => {
+      if (observerPaused) return;
+
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => runBlocker(), 400);
+    });
+
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  }
+
+  // ============================================
+  // SETTINGS LISTENER
+  // ============================================
+
+  function listenForSettings(): void {
+    if (!isChromeOk()) return;
+
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'sync' && changes[STORAGE_KEY]) {
+          fullRefresh();
+        }
+      });
+    } catch {
+      // Ignore
+    }
+  }
+
+  // ============================================
+  // URL CHANGE LISTENER
+  // ============================================
+
+  function listenForNavigation(): void {
+    let lastUrl = location.href;
+
+    setInterval(() => {
+      if (location.href !== lastUrl) {
+        lastUrl = location.href;
+        console.log(TAG, 'Navigation:', getCurrentPage());
+        setTimeout(() => runBlocker(), 800);
+      }
+    }, 1000);
+  }
+
+  // ============================================
+  // INIT
+  // ============================================
+
+  async function init(): Promise<void> {
+    console.log(
+      `%c${TAG} YouTube Shorts Blocker v2`,
+      'background: #10a37f; color: white; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 13px;'
+    );
+
+    while (!document.body) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    settings = await loadSettings();
+
+    console.log(TAG, 'Settings:', JSON.stringify({
+      enabled: settings.enabled,
+      homepage: settings.blockHomepageShorts,
+      sidebar: settings.blockSidebarShorts,
+      search: settings.blockSearchShorts,
+    }));
+
+    // Start systems
+    listenForSettings();
+    startObserver();
+    listenForNavigation();
+
+    // Run blocker as page loads
+    await runBlocker();
+    setTimeout(() => runBlocker(), 1000);
+    setTimeout(() => runBlocker(), 2500);
+    setTimeout(() => runBlocker(), 5000);
+
+    console.log(TAG, '✅ Ready!');
+  }
+
+  init();
+})();
