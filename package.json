@@ -1,0 +1,32 @@
+{
+  "name": "youtube-shorts-blocker",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && npm run build:scripts && npm run copy-files",
+    "build:scripts": "npx esbuild src/background/background.ts --bundle --outfile=dist/background.js --format=esm --target=es2020 && npx esbuild src/content/content.ts --bundle --outfile=dist/content.js --format=iife --target=es2020",
+    "copy-files": "node scripts/copy-files.js",
+    "watch": "npm run build && npx chokidar 'src/**/*' -c 'npm run build'",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "lucide-react": "^0.460.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.280",
+    "@types/node": "^22.9.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "autoprefixer": "^10.4.20",
+    "esbuild": "^0.24.0",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10"
+  }
+}
