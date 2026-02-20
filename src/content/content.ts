@@ -1,34 +1,19 @@
 /**
- * YouTube Shorts Blocker - Content Script v2
- * Fixed: proper toggle support, no selector overlap, observer pause
+ * YouTube Shorts Blocker - Content Script v5
+ * One toggle: ON = all shorts gone, OFF = all shorts visible
  */
 
 (() => {
   const STORAGE_KEY = 'ytShortsBlockerSettings';
   const TAG = '[YTB]';
 
-  const DEFAULT_SETTINGS = {
-    enabled: true,
-    blockHomepageShorts: true,
-    blockSidebarShorts: true,
-    blockSearchShorts: true,
-    blockShortsPage: true,
-    redirectShorts: true,
-    showNotifications: false,
-    stats: {
-      totalBlocked: 0,
-      totalRedirects: 0,
-      lastUpdated: new Date().toISOString(),
-    },
-  };
-
-  let settings = { ...DEFAULT_SETTINGS };
-  let observer: MutationObserver | null = null;
+  let enabled = true;
   let observerPaused = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let blockedCount = 0;
 
   // ============================================
-  // SAFE CHROME CHECK
+  // CHROME CHECK
   // ============================================
 
   function isChromeOk(): boolean {
@@ -40,26 +25,26 @@
   }
 
   // ============================================
-  // LOAD SETTINGS
+  // LOAD ENABLED STATE
   // ============================================
 
-  function loadSettings(): Promise<typeof DEFAULT_SETTINGS> {
+  function loadEnabled(): Promise<boolean> {
     return new Promise((resolve) => {
       if (!isChromeOk()) {
-        resolve(settings);
+        resolve(enabled);
         return;
       }
       try {
         chrome.storage.sync.get([STORAGE_KEY], (result) => {
           if (chrome.runtime.lastError) {
-            resolve(settings);
+            resolve(enabled);
             return;
           }
           const s = result[STORAGE_KEY];
-          resolve(s ? { ...DEFAULT_SETTINGS, ...s } : { ...DEFAULT_SETTINGS });
+          resolve(s ? s.enabled !== false : true);
         });
       } catch {
-        resolve(settings);
+        resolve(enabled);
       }
     });
   }
@@ -68,346 +53,264 @@
   // HIDE / SHOW
   // ============================================
 
-  function hide(el: Element, category: string): boolean {
-    if (!el) return false;
-    // Already hidden by this category or any category
-    if (el.getAttribute('data-ytb') === '1') return false;
-
+  function hide(el: Element): boolean {
+    if (!el || el.getAttribute('data-ytb') === '1') return false;
     el.setAttribute('data-ytb', '1');
-    el.setAttribute('data-ytb-cat', category);
     (el as HTMLElement).style.setProperty('display', 'none', 'important');
+    blockedCount++;
     return true;
   }
 
   function showAll(): void {
     document.querySelectorAll('[data-ytb="1"]').forEach((el) => {
       el.removeAttribute('data-ytb');
-      el.removeAttribute('data-ytb-cat');
-      (el as HTMLElement).style.removeProperty('display');
-    });
-  }
-
-  function showByCategory(category: string): void {
-    document.querySelectorAll(`[data-ytb-cat="${category}"]`).forEach((el) => {
-      el.removeAttribute('data-ytb');
-      el.removeAttribute('data-ytb-cat');
       (el as HTMLElement).style.removeProperty('display');
     });
   }
 
   // ============================================
-  // DETECT CURRENT PAGE
+  // TEXT HELPERS
   // ============================================
 
-  function getCurrentPage(): string {
-    const path = window.location.pathname;
-    if (path === '/' || path === '') return 'home';
-    if (path.startsWith('/results')) return 'search';
-    if (path.startsWith('/watch')) return 'watch';
-    if (path.startsWith('/shorts')) return 'shorts';
-    if (path.startsWith('/@') || path.startsWith('/channel') || path.startsWith('/c/')) return 'channel';
-    return 'other';
+  function isShortsText(text: string): boolean {
+    return text.trim().toLowerCase() === 'shorts';
   }
 
   // ============================================
-  // BLOCK: HOMEPAGE SHORTS
+  // BLOCK ALL SHORTS EVERYWHERE
   // ============================================
 
-  function blockHomepage(): number {
+  function blockAllShorts(): number {
     let count = 0;
 
-    // Shorts shelf with is-shorts attribute
+    // ---- SHORTS SHELVES ----
+
+    // Shorts shelf with is-shorts attribute (homepage)
     document.querySelectorAll('ytd-rich-shelf-renderer[is-shorts]').forEach((el) => {
-      if (hide(el, 'homepage')) count++;
+      if (hide(el)) count++;
     });
 
-    // Parent section containing shorts shelf
+    // Reel shelf renderer (homepage, watch page, search, channel)
+    document.querySelectorAll('ytd-reel-shelf-renderer').forEach((el) => {
+      if (hide(el)) count++;
+    });
+
+    // Parent sections containing shorts shelves
     document.querySelectorAll('ytd-rich-section-renderer').forEach((section) => {
       if (section.getAttribute('data-ytb') === '1') return;
-      const inner = section.querySelector(
+      const hasShorts = section.querySelector(
         'ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer'
       );
-      if (inner) {
-        if (hide(section, 'homepage')) count++;
-      }
+      if (hasShorts && hide(section)) count++;
     });
 
-    // Individual video items that link to shorts (ONLY on homepage)
-    const page = getCurrentPage();
-    if (page === 'home') {
-      document.querySelectorAll('ytd-rich-item-renderer').forEach((item) => {
-        if (item.getAttribute('data-ytb') === '1') return;
-        const link = item.querySelector('a[href*="/shorts/"]');
-        if (link) {
-          if (hide(item, 'homepage')) count++;
-        }
-      });
-    }
+    // ---- SIDEBAR NAVIGATION ----
 
-    return count;
-  }
-
-  // ============================================
-  // BLOCK: SIDEBAR SHORTS TAB
-  // ============================================
-
-  function blockSidebar(): number {
-    let count = 0;
-
-    // Full sidebar
+    // Full sidebar "Shorts" tab
     document.querySelectorAll('ytd-guide-entry-renderer').forEach((entry) => {
       if (entry.getAttribute('data-ytb') === '1') return;
       const link = entry.querySelector('a');
       if (!link) return;
-
       const href = link.getAttribute('href') || '';
       const title = link.getAttribute('title') || '';
-      const text = link.textContent || '';
-
-      if (
-        href === '/shorts' ||
-        href.startsWith('/shorts') ||
-        title.toLowerCase() === 'shorts' ||
-        text.trim().toLowerCase() === 'shorts'
-      ) {
-        if (hide(entry, 'sidebar')) count++;
+      if (href === '/shorts' || href.startsWith('/shorts') || isShortsText(title)) {
+        if (hide(entry)) count++;
+        return;
+      }
+      // Check inner formatted string
+      const formatted = entry.querySelector('yt-formatted-string');
+      if (formatted && isShortsText(formatted.textContent || '')) {
+        if (hide(entry)) count++;
       }
     });
 
-    // Collapsed sidebar
+    // Mini/collapsed sidebar "Shorts" tab
     document.querySelectorAll('ytd-mini-guide-entry-renderer').forEach((entry) => {
       if (entry.getAttribute('data-ytb') === '1') return;
       const link = entry.querySelector('a');
       if (!link) return;
-
       const href = link.getAttribute('href') || '';
       const title = link.getAttribute('title') || '';
-      const text = link.textContent || '';
-
-      if (
-        href === '/shorts' ||
-        href.startsWith('/shorts') ||
-        title.toLowerCase() === 'shorts' ||
-        text.trim().toLowerCase() === 'shorts'
-      ) {
-        if (hide(entry, 'sidebar')) count++;
+      const text = entry.textContent || '';
+      if (href === '/shorts' || href.startsWith('/shorts') || isShortsText(title) || isShortsText(text)) {
+        if (hide(entry)) count++;
       }
     });
 
-    return count;
-  }
+    // ---- INDIVIDUAL SHORTS ITEMS ----
 
-  // ============================================
-  // BLOCK: SEARCH & RECOMMENDATIONS
-  // ============================================
-
-  function blockSearch(): number {
-    let count = 0;
-    const page = getCurrentPage();
-
-    // Reel shelf (in search results and channel pages)
-    if (page === 'search' || page === 'channel') {
-      document.querySelectorAll('ytd-reel-shelf-renderer').forEach((el) => {
-        if (hide(el, 'search')) count++;
-      });
-    }
-
-    // Reel items anywhere
-    document.querySelectorAll('ytd-reel-item-renderer').forEach((el) => {
-      if (hide(el, 'search')) count++;
+    // Rich items linking to shorts (homepage feed)
+    document.querySelectorAll('ytd-rich-item-renderer').forEach((item) => {
+      if (item.getAttribute('data-ytb') === '1') return;
+      const link = item.querySelector('a[href*="/shorts/"]');
+      if (link && hide(item)) count++;
     });
 
-    // Video renderers with shorts links (search results)
-    if (page === 'search') {
-      document.querySelectorAll('ytd-video-renderer').forEach((el) => {
-        if (el.getAttribute('data-ytb') === '1') return;
-        const link = el.querySelector('a[href*="/shorts/"]');
-        if (link) {
-          if (hide(el, 'search')) count++;
-        }
-      });
-    }
+    // Video renderers linking to shorts (search results)
+    document.querySelectorAll('ytd-video-renderer').forEach((el) => {
+      if (el.getAttribute('data-ytb') === '1') return;
+      const link = el.querySelector('a[href*="/shorts/"]');
+      if (link && hide(el)) count++;
+    });
 
-    // Grid video renderers with shorts links
+    // Grid video renderers (channel pages, subscriptions)
     document.querySelectorAll('ytd-grid-video-renderer').forEach((el) => {
       if (el.getAttribute('data-ytb') === '1') return;
       const link = el.querySelector('a[href*="/shorts/"]');
-      if (link) {
-        if (hide(el, 'search')) count++;
-      }
+      if (link && hide(el)) count++;
     });
 
-    // Sidebar recommendations (watch page)
-    if (page === 'watch') {
-      document.querySelectorAll('ytd-compact-video-renderer').forEach((el) => {
-        if (el.getAttribute('data-ytb') === '1') return;
-        const link = el.querySelector('a[href*="/shorts/"]');
-        if (link) {
-          if (hide(el, 'search')) count++;
-        }
-      });
-    }
+    // Compact video renderers (watch page sidebar)
+    document.querySelectorAll('ytd-compact-video-renderer').forEach((el) => {
+      if (el.getAttribute('data-ytb') === '1') return;
+      const link = el.querySelector('a[href*="/shorts/"]');
+      if (link && hide(el)) count++;
+    });
 
-    // Shorts tab on channel pages
+    // Reel item renderers
+    document.querySelectorAll('ytd-reel-item-renderer').forEach((el) => {
+      if (hide(el)) count++;
+    });
+
+    // ---- NEW YOUTUBE ELEMENTS ----
+
+    // New shorts lockup models (2024+ YouTube UI)
+    document.querySelectorAll('ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model').forEach((el) => {
+      if (hide(el)) count++;
+    });
+
+    // Shorts container
+    const container = document.getElementById('shorts-container');
+    if (container && hide(container)) count++;
+
+    // Reel video renderer
+    document.querySelectorAll('ytd-reel-video-renderer').forEach((el) => {
+      if (hide(el)) count++;
+    });
+
+    // ---- CHANNEL PAGE SHORTS TAB ----
+
     document.querySelectorAll('yt-tab-shape').forEach((tab) => {
       if (tab.getAttribute('data-ytb') === '1') return;
       const title = tab.getAttribute('tab-title') || '';
-      if (title.toLowerCase() === 'shorts') {
-        if (hide(tab, 'search')) count++;
-      }
+      if (isShortsText(title) && hide(tab)) count++;
     });
 
-    // Shorts chip in filter bar
+    document.querySelectorAll('tp-yt-paper-tab').forEach((tab) => {
+      if (tab.getAttribute('data-ytb') === '1') return;
+      const text = tab.textContent || '';
+      if (isShortsText(text) && hide(tab)) count++;
+    });
+
+    // ---- SHORTS CHIP IN FILTERS ----
+
     document.querySelectorAll('yt-chip-cloud-chip-renderer').forEach((chip) => {
       if (chip.getAttribute('data-ytb') === '1') return;
       const formatted = chip.querySelector('yt-formatted-string');
       const text = formatted?.textContent?.trim() || chip.textContent?.trim() || '';
-      if (text.toLowerCase() === 'shorts') {
-        if (hide(chip, 'search')) count++;
+      if (isShortsText(text) && hide(chip)) count++;
+    });
+
+    // ---- SHORTS OVERLAY BADGES ----
+
+    document.querySelectorAll(
+      'ytd-thumbnail-overlay-time-status-renderer[overlay-style="SHORTS"]'
+    ).forEach((badge) => {
+      const parent = badge.closest(
+        'ytd-video-renderer, ytd-grid-video-renderer, ytd-compact-video-renderer, ytd-rich-item-renderer'
+      );
+      if (parent && parent.getAttribute('data-ytb') !== '1') {
+        if (hide(parent)) count++;
       }
+    });
+
+    // ---- NOTIFICATION SHORTS ----
+
+    document.querySelectorAll('ytd-notification-renderer').forEach((notif) => {
+      if (notif.getAttribute('data-ytb') === '1') return;
+      const link = notif.querySelector('a[href*="/shorts/"]');
+      if (link && hide(notif)) count++;
     });
 
     return count;
   }
 
   // ============================================
-  // MAIN BLOCKER
+  // MAIN
   // ============================================
 
-  async function runBlocker(): Promise<void> {
+  async function run(): Promise<void> {
     if (observerPaused) return;
 
-    settings = await loadSettings();
+    enabled = await loadEnabled();
 
-    if (!settings.enabled) {
+    if (!enabled) {
       showAll();
       return;
     }
 
-    let total = 0;
-    const page = getCurrentPage();
-
-    console.log(TAG, `Page: ${page} | Settings: homepage=${settings.blockHomepageShorts}, sidebar=${settings.blockSidebarShorts}, search=${settings.blockSearchShorts}`);
-
-    // HOMEPAGE SHORTS
-    if (settings.blockHomepageShorts) {
-      total += blockHomepage();
-    }
-
-    // SIDEBAR
-    if (settings.blockSidebarShorts) {
-      total += blockSidebar();
-    }
-
-    // SEARCH & RECOMMENDATIONS
-    if (settings.blockSearchShorts) {
-      total += blockSearch();
-    }
-
-    if (total > 0) {
-      console.log(TAG, `Blocked ${total} elements`);
+    const count = blockAllShorts();
+    if (count > 0) {
+      console.log(TAG, `Blocked ${count} shorts elements`);
     }
   }
 
   // ============================================
-  // FULL REFRESH (when settings change)
+  // FULL REFRESH (settings change)
   // ============================================
 
   async function fullRefresh(): Promise<void> {
-    console.log(TAG, '⚡ Full refresh triggered');
-
-    // 1. Pause observer to prevent loop
     observerPaused = true;
-
-    // 2. Show all hidden elements
     showAll();
-
-    // 3. Wait for DOM to settle
     await new Promise((r) => setTimeout(r, 200));
 
-    // 4. Reload settings
-    settings = await loadSettings();
+    enabled = await loadEnabled();
+    console.log(TAG, enabled ? '🛡️ Enabled - blocking shorts' : '⏸️ Disabled - shorts visible');
 
-    console.log(TAG, 'New settings:', JSON.stringify({
-      enabled: settings.enabled,
-      homepage: settings.blockHomepageShorts,
-      sidebar: settings.blockSidebarShorts,
-      search: settings.blockSearchShorts,
-      redirect: settings.redirectShorts,
-    }));
-
-    // 5. Apply new blocking
-    if (settings.enabled) {
-      let total = 0;
-
-      if (settings.blockHomepageShorts) {
-        total += blockHomepage();
-      }
-      if (settings.blockSidebarShorts) {
-        total += blockSidebar();
-      }
-      if (settings.blockSearchShorts) {
-        total += blockSearch();
-      }
-
-      console.log(TAG, `After refresh: blocked ${total} elements`);
-    } else {
-      console.log(TAG, 'Extension disabled - all shorts visible');
+    if (enabled) {
+      const count = blockAllShorts();
+      console.log(TAG, `Blocked ${count} after refresh`);
     }
 
-    // 6. Resume observer
     await new Promise((r) => setTimeout(r, 100));
     observerPaused = false;
   }
 
   // ============================================
-  // MUTATION OBSERVER
+  // OBSERVERS
   // ============================================
 
   function startObserver(): void {
-    observer = new MutationObserver(() => {
+    new MutationObserver(() => {
       if (observerPaused) return;
-
       if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => runBlocker(), 400);
-    });
-
-    observer.observe(document.documentElement, {
+      debounceTimer = setTimeout(() => run(), 300);
+    }).observe(document.documentElement, {
       childList: true,
       subtree: true,
     });
   }
 
-  // ============================================
-  // SETTINGS LISTENER
-  // ============================================
-
-  function listenForSettings(): void {
+  function listenSettings(): void {
     if (!isChromeOk()) return;
-
     try {
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area === 'sync' && changes[STORAGE_KEY]) {
           fullRefresh();
         }
       });
-    } catch {
-      // Ignore
-    }
+    } catch {}
   }
 
-  // ============================================
-  // URL CHANGE LISTENER
-  // ============================================
-
-  function listenForNavigation(): void {
+  function listenNavigation(): void {
     let lastUrl = location.href;
-
     setInterval(() => {
       if (location.href !== lastUrl) {
         lastUrl = location.href;
-        console.log(TAG, 'Navigation:', getCurrentPage());
-        setTimeout(() => runBlocker(), 800);
+        console.log(TAG, '🔄 Page changed');
+        showAll();
+        setTimeout(() => run(), 500);
+        setTimeout(() => run(), 1500);
       }
     }, 1000);
   }
@@ -418,35 +321,27 @@
 
   async function init(): Promise<void> {
     console.log(
-      `%c${TAG} YouTube Shorts Blocker v2`,
-      'background: #10a37f; color: white; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 13px;'
+      `%c${TAG} YouTube Shorts Blocker`,
+      'background: #10a37f; color: white; padding: 4px 12px; border-radius: 6px; font-weight: bold;'
     );
 
     while (!document.body) {
       await new Promise((r) => setTimeout(r, 50));
     }
 
-    settings = await loadSettings();
+    enabled = await loadEnabled();
+    console.log(TAG, enabled ? '🛡️ Active' : '⏸️ Paused');
 
-    console.log(TAG, 'Settings:', JSON.stringify({
-      enabled: settings.enabled,
-      homepage: settings.blockHomepageShorts,
-      sidebar: settings.blockSidebarShorts,
-      search: settings.blockSearchShorts,
-    }));
-
-    // Start systems
-    listenForSettings();
+    listenSettings();
     startObserver();
-    listenForNavigation();
+    listenNavigation();
 
-    // Run blocker as page loads
-    await runBlocker();
-    setTimeout(() => runBlocker(), 1000);
-    setTimeout(() => runBlocker(), 2500);
-    setTimeout(() => runBlocker(), 5000);
+    await run();
+    setTimeout(() => run(), 500);
+    setTimeout(() => run(), 1500);
+    setTimeout(() => run(), 3000);
 
-    console.log(TAG, '✅ Ready!');
+    console.log(TAG, '✅ Ready');
   }
 
   init();

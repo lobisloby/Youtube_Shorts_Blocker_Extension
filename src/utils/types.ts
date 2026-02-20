@@ -1,11 +1,6 @@
 export interface ExtensionSettings {
   enabled: boolean;
-  blockHomepageShorts: boolean;
-  blockSidebarShorts: boolean;
-  blockSearchShorts: boolean;
-  blockShortsPage: boolean;
   redirectShorts: boolean;
-  showNotifications: boolean;
   stats: BlockingStats;
 }
 
@@ -17,12 +12,7 @@ export interface BlockingStats {
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   enabled: true,
-  blockHomepageShorts: true,
-  blockSidebarShorts: true,
-  blockSearchShorts: true,
-  blockShortsPage: true,
   redirectShorts: true,
-  showNotifications: false,
   stats: {
     totalBlocked: 0,
     totalRedirects: 0,

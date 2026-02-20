@@ -2,20 +2,11 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Header } from './components/Header';
 import { StatusBanner } from './components/StatusBanner';
 import { StatsCard } from './components/StatsCard';
-import { SettingsPanel } from './components/SettingsPanel';
+import { RedirectToggle } from './components/RedirectToggle';
 import { Footer } from './components/Footer';
 import { Toast } from './components/Toast';
 import { useSettings } from './hooks/useSettings';
-import { ExtensionSettings } from './utils/types';
 import { Loader2 } from 'lucide-react';
-
-const SETTING_LABELS: Record<string, string> = {
-  blockHomepageShorts: 'Homepage Shorts',
-  blockSidebarShorts: 'Sidebar Tab',
-  blockSearchShorts: 'Search & Recommendations',
-  redirectShorts: 'Auto Redirect',
-  enabled: 'Protection',
-};
 
 const App: React.FC = () => {
   const { settings, loading, updateSettings, resetStats, toggleEnabled } = useSettings();
@@ -45,13 +36,12 @@ const App: React.FC = () => {
 
   const handleToggleEnabled = async () => {
     await toggleEnabled();
-    showToast(settings.enabled ? 'Protection paused' : 'Protection activated');
+    showToast(settings.enabled ? 'Shorts blocker paused' : 'Shorts blocker activated');
   };
 
-  const handleUpdateSetting = async (key: keyof ExtensionSettings, value: boolean) => {
-    await updateSettings({ [key]: value });
-    const label = SETTING_LABELS[key] || key;
-    showToast(`${label}: ${value ? 'ON' : 'OFF'}`);
+  const handleToggleRedirect = async (value: boolean) => {
+    await updateSettings({ redirectShorts: value });
+    showToast(value ? 'Auto redirect enabled' : 'Auto redirect disabled');
   };
 
   const handleResetStats = async () => {
@@ -72,34 +62,63 @@ const App: React.FC = () => {
 
   return (
     <div className="relative flex flex-col min-h-[480px] bg-dark-900">
-      <Header 
-        enabled={settings.enabled} 
-        onToggle={handleToggleEnabled} 
+      <Header enabled={settings.enabled} onToggle={handleToggleEnabled} />
+      <StatusBanner enabled={settings.enabled} isOnYouTube={isOnYouTube} />
+      <StatsCard stats={settings.stats} onReset={handleResetStats} />
+      <RedirectToggle
+        enabled={settings.enabled}
+        redirectEnabled={settings.redirectShorts}
+        onToggle={handleToggleRedirect}
       />
-
-      <StatusBanner 
-        enabled={settings.enabled} 
-        isOnYouTube={isOnYouTube} 
-      />
-
-      <StatsCard 
-        stats={settings.stats} 
-        onReset={handleResetStats} 
-      />
-
-      <SettingsPanel 
-        settings={settings} 
-        onUpdateSetting={handleUpdateSetting} 
-      />
-
+      <BlockingInfo enabled={settings.enabled} />
       <Footer />
-
-      {/* Toast notification */}
       <Toast
         message={toast.message}
         visible={toast.visible}
         onClose={() => setToast({ ...toast, visible: false })}
       />
+    </div>
+  );
+};
+
+// What's being blocked info
+const BlockingInfo: React.FC<{ enabled: boolean }> = ({ enabled }) => {
+  const items = [
+    { emoji: '🏠', text: 'Homepage shelf' },
+    { emoji: '📱', text: 'Sidebar tab' },
+    { emoji: '🔍', text: 'Search results' },
+    { emoji: '📺', text: 'Watch page recs' },
+    { emoji: '👤', text: 'Channel shorts' },
+    { emoji: '🔔', text: 'Notifications' },
+  ];
+
+  return (
+    <div className="mx-4 mt-4">
+      <div className="bg-dark-800/30 rounded-2xl border border-dark-700/50 overflow-hidden">
+        <div className="px-4 py-3 border-b border-dark-700/50">
+          <span className="text-sm font-medium text-dark-300">
+            {enabled ? "What's being blocked" : "What will be blocked"}
+          </span>
+        </div>
+        <div className="p-3 grid grid-cols-2 gap-2">
+          {items.map((item) => (
+            <div
+              key={item.text}
+              className={`
+                flex items-center gap-2 px-3 py-2 rounded-lg text-xs
+                transition-all duration-300
+                ${enabled
+                  ? 'bg-accent-primary/10 text-accent-primary'
+                  : 'bg-dark-700/30 text-dark-500'
+                }
+              `}
+            >
+              <span>{item.emoji}</span>
+              <span className="truncate">{item.text}</span>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 };
