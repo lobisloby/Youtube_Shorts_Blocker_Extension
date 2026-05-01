@@ -92,13 +92,6 @@ npm run build
 - Select the `dist` folder
 
 ---
-
-## 📸 Screenshots
-
-*(Add your screenshots here when ready)*
-
----
-
 ## 🤝 Contributing
 
 Contributions and feature requests are welcome!
