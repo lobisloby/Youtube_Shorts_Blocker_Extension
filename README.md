@@ -131,4 +131,17 @@ If this extension helps you stay focused, give it a ⭐ on GitHub!
   Made with ❤️ for better productivity
 </p>
 ```
-?
+
+## 🛍️ Available on Chrome Web Store
+
+<p align="center">
+  <a href="https://chromewebstore.google.com/detail/youtube-shorts-blocker/lpmdpdamecgfkmdbadjhmoeejdcnlagb">
+    <img src="https://img.shields.io/badge/Chrome_Web_Store-Install-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Install from Chrome Web Store">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://chromewebstore.google.com/detail/youtube-shorts-blocker/lpmdpdamecgfkmdbadjhmoeejdcnlagb">
+    <strong>Install from the Chrome Web Store →</strong>
+  </a>
+</p>
